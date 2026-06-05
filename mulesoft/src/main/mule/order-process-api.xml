@@ -1,0 +1,311 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:salesforce="http://www.mulesoft.org/schema/mule/salesforce"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xsi:schemaLocation="
+http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd 
+http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd 
+          http://www.mulesoft.org/schema/mule/core
+          http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+          http://www.mulesoft.org/schema/mule/salesforce
+          http://www.mulesoft.org/schema/mule/salesforce/current/mule-salesforce.xsd
+          http://www.mulesoft.org/schema/mule/http
+          http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+          http://www.mulesoft.org/schema/mule/ee/core
+          http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <configuration-properties file="config.yaml" doc:name="Config Properties"/>
+
+    <!-- Salesforce Config -->
+    <salesforce:sfdc-config name="Salesforce_Config" doc:name="Salesforce Config">
+        <salesforce:basic-connection
+            username="${salesforce.username}"
+            password="${salesforce.password}"
+            securityToken="${salesforce.token}"
+            url="https://test.salesforce.com/services/Soap/u/56.0"/>
+    </salesforce:sfdc-config>
+
+    <!-- HTTP Listener Config — ERP simulé -->
+    <http:listener-config name="ERP_Listener_Config" doc:name="ERP Listener Config">
+        <http:listener-connection host="0.0.0.0" port="8081"/>
+    </http:listener-config>
+
+    <!-- HTTP Listener Config — Process API -->
+    <http:listener-config name="HTTP_Listener_Config" doc:name="HTTP Listener Config">
+        <http:listener-connection host="0.0.0.0" port="8082"/>
+    </http:listener-config>
+
+    <!-- HTTP Request Config vers ERP interne -->
+    <http:request-config name="ERP_Request_Config" doc:name="ERP Request Config">
+        <http:request-connection host="localhost" port="8081"/>
+    </http:request-config>
+
+    <!-- ============================================ -->
+    <!-- ERP SIMULÉ                                  -->
+    <!-- ============================================ -->
+
+    <!-- GET /orders -->
+    <flow name="get-orders-flow">
+        <http:listener config-ref="ERP_Listener_Config" path="/orders" allowedMethods="GET" doc:name="GET /orders"/>
+        <ee:transform doc:name="Return Mock Orders">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+[
+    {
+        orderId: "ORD-001",
+        company: "Apple Inc.",
+        product: "MacBook Pro",
+        quantity: 10,
+        unitPrice: 1499,
+        totalAmount: 14990,
+        currency: "EUR",
+        status: "pending",
+        createdDate: "2026-06-01"
+    },
+    {
+        orderId: "ORD-002",
+        company: "Microsoft Corp.",
+        product: "Surface Pro",
+        quantity: 5,
+        unitPrice: 1700,
+        totalAmount: 8500,
+        currency: "EUR",
+        status: "confirmed",
+        createdDate: "2026-06-02"
+    }
+]]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </flow>
+
+    <!-- POST /orders -->
+    <flow name="post-orders-flow">
+        <http:listener config-ref="ERP_Listener_Config" path="/orders" allowedMethods="POST" doc:name="POST /orders"/>
+        <ee:transform doc:name="Confirm Order Created">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    orderId: "ORD-" ++ uuid(),
+    status: "created",
+    company: payload.company,
+    product: payload.product,
+    quantity: payload.quantity,
+    unitPrice: payload.unitPrice,
+    totalAmount: payload.totalAmount,
+    currency: payload.currency default "EUR",
+    createdDate: now() as String {format: "yyyy-MM-dd"},
+    message: "Order successfully created in ERP"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </flow>
+
+    <!-- PUT /orders/{id} -->
+    <flow name="put-orders-flow">
+        <http:listener config-ref="ERP_Listener_Config" path="/orders/{orderId}" allowedMethods="PUT" doc:name="PUT /orders/{orderId}"/>
+        <ee:transform doc:name="Confirm Order Updated">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    orderId: attributes.uriParams.orderId,
+    status: payload.status,
+    message: "Order " ++ attributes.uriParams.orderId ++ " updated to status: " ++ payload.status
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+    </flow>
+
+    <!-- ============================================ -->
+    <!-- FLUX 1 : Salesforce → ERP                   -->
+    <!-- Opportunity Closed Won → Order dans ERP     -->
+    <!-- ============================================ -->
+    <flow name="sf-to-erp-flow">
+
+        <salesforce:subscribe-channel-listener
+            config-ref="Salesforce_Config"
+            streamingChannel="/event/OpportunityClosedWon__e"
+            doc:name="Subscribe to Opportunity Closed Won"/>
+
+        <!-- 1. Extrait les données du Platform Event -->
+        <ee:transform doc:name="Extract Opportunity Data">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var unitPrice = 1499
+var qty = payload.data.payload.Quantity__c default 1
+---
+{
+    opportunityId: payload.data.payload.OpportunityId__c,
+    company: payload.data.payload.AccountName__c,
+    product: payload.data.payload.ProductName__c default "MacBook Pro",
+    quantity: qty,
+    unitPrice: unitPrice,
+    totalAmount: qty * unitPrice,
+    currency: "EUR"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <set-variable variableName="opportunityData" value="#[payload]" doc:name="Store Opportunity Data"/>
+
+        <!-- 2. Récupère le AccountId depuis l'Opportunity -->
+        <salesforce:query config-ref="Salesforce_Config" doc:name="Get Account ID">
+            <salesforce:salesforce-query>SELECT Id, AccountId FROM Opportunity WHERE Id = ':oppId' LIMIT 1</salesforce:salesforce-query>
+            <salesforce:parameters>#[{"oppId": vars.opportunityData.opportunityId}]</salesforce:parameters>
+        </salesforce:query>
+
+        <ee:transform doc:name="Extract Account ID">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    accountId: payload[0].AccountId default ""
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <set-variable variableName="accountId" value="#[payload.accountId]" doc:name="Store Account ID"/>
+
+        <!-- 3. Crée la commande dans l'ERP -->
+        <http:request
+            config-ref="ERP_Request_Config"
+            method="POST"
+            path="/orders"
+            doc:name="Create Order in ERP">
+            <http:body>#[output application/json --- vars.opportunityData]</http:body>
+        </http:request>
+
+        <set-variable variableName="erpResponse" value="#[payload]" doc:name="Store ERP Response"/>
+
+        <!-- 4. Crée l'ERP Order custom dans Salesforce -->
+        <salesforce:create
+            config-ref="Salesforce_Config"
+            type="ERP_Order__c"
+            doc:name="Create ERP Order">
+            <salesforce:records>#[[{
+                "ERP_Order_Id__c": vars.erpResponse.orderId,
+                "Shipping_Status__c": "En préparation",
+                "Product__c": vars.opportunityData.product default "MacBook Pro",
+                "Quantity__c": vars.opportunityData.quantity,
+                "Total_Amount__c": vars.opportunityData.totalAmount,
+                "Opportunity__c": vars.opportunityData.opportunityId
+            }]]</salesforce:records>
+        </salesforce:create>
+
+        <logger level="INFO" message="#[output application/json --- payload]" doc:name="Log Create ERP Order Result"/>
+
+        <!-- 5. Met à jour l'Opportunity avec l'ID ERP -->
+        <salesforce:update
+            config-ref="Salesforce_Config"
+            type="Opportunity"
+            doc:name="Update Opportunity with ERP Order ID">
+            <salesforce:records>#[[{
+                "Id": vars.opportunityData.opportunityId,
+                "ERP_Order_Id__c": vars.erpResponse.orderId
+            }]]</salesforce:records>
+        </salesforce:update>
+
+        <!-- 6. Log Chatter -->
+        <logger level="INFO" message="#['💬 Chatter: Commande ERP créée : ' ++ vars.erpResponse.orderId ++ ' | Produit : ' ++ (vars.opportunityData.product default 'MacBook Pro') ++ ' x ' ++ (vars.opportunityData.quantity as String) ++ ' | Total : ' ++ (vars.opportunityData.totalAmount as String) ++ ' EUR']" doc:name="Chatter Notification"/>
+
+        <logger level="INFO" message="#['SF→ERP: Opportunity ' ++ (vars.opportunityData.opportunityId default 'unknown') ++ ' | ERP Order: ' ++ (vars.erpResponse.orderId default 'unknown') ++ ' | Product: ' ++ (vars.opportunityData.product default 'unknown') ++ ' x ' ++ (vars.opportunityData.quantity as String default '0')]" doc:name="Success Logger"/>
+
+        <error-handler>
+            <on-error-continue type="ANY" doc:name="Generic Error">
+                <logger level="ERROR" message="#['SF→ERP Error: ' ++ error.description]" doc:name="Error Logger"/>
+            </on-error-continue>
+        </error-handler>
+
+    </flow>
+
+    <!-- ============================================ -->
+    <!-- FLUX 2 : ERP → Salesforce                   -->
+    <!-- Mise à jour Shipping Status ERP Order       -->
+    <!-- ============================================ -->
+    <flow name="erp-to-sf-flow">
+
+        <http:listener
+            config-ref="HTTP_Listener_Config"
+            path="/erp/orders/status"
+            allowedMethods="POST"
+            doc:name="Receive ERP Order Status Update"/>
+
+        <set-variable variableName="erpOrder" value="#[payload]" doc:name="Store ERP Order"/>
+
+        <!-- Cherche l'ERP Order par ERP Order ID -->
+        <salesforce:query config-ref="Salesforce_Config" doc:name="Find ERP Order">
+            <salesforce:salesforce-query>SELECT Id, ERP_Order_Id__c, Shipping_Status__c FROM ERP_Order__c WHERE ERP_Order_Id__c = ':erpOrderId' LIMIT 1</salesforce:salesforce-query>
+            <salesforce:parameters>#[{"erpOrderId": vars.erpOrder.orderId}]</salesforce:parameters>
+        </salesforce:query>
+
+        <ee:transform doc:name="Extract ERP Order">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+var order = payload[0]
+---
+{
+    orderId: order.Id default "",
+    erpOrderId: order.ERP_Order_Id__c default ""
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <set-variable variableName="sfOrder" value="#[payload]" doc:name="Store SF Order"/>
+
+        <!-- Met à jour le Shipping Status -->
+        <salesforce:update
+            config-ref="Salesforce_Config"
+            type="ERP_Order__c"
+            doc:name="Update Shipping Status">
+            <salesforce:records>#[[{
+                "Id": vars.sfOrder.orderId,
+                "Shipping_Status__c": vars.erpOrder.shippingStatus
+            }]]</salesforce:records>
+        </salesforce:update>
+
+        <ee:transform doc:name="Return Success Response">
+            <ee:message>
+                <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "success",
+    message: "ERP Order " ++ (vars.sfOrder.orderId default "unknown") ++ " updated to: " ++ (vars.erpOrder.shippingStatus default "unknown"),
+    erpOrderId: vars.erpOrder.orderId default "unknown"
+}]]></ee:set-payload>
+            </ee:message>
+        </ee:transform>
+
+        <logger level="INFO" message="#['ERP→SF: Order ' ++ (vars.erpOrder.orderId default 'unknown') ++ ' → Shipping Status: ' ++ (vars.erpOrder.shippingStatus default 'unknown')]" doc:name="Success Logger"/>
+
+        <error-handler>
+            <on-error-continue type="ANY" doc:name="Generic Error">
+                <logger level="ERROR" message="#['ERP→SF Error: ' ++ error.description]" doc:name="Error Logger"/>
+                <ee:transform doc:name="Return Error Response">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/json
+---
+{
+    status: "error",
+    message: error.description
+}]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+            </on-error-continue>
+        </error-handler>
+
+    </flow>
+
+</mule>

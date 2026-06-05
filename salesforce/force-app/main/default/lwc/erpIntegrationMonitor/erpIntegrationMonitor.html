@@ -1,0 +1,101 @@
+<template>
+    <div class="monitor-wrapper">
+        <div class="monitor-header">
+            <div class="header-icon">🔄</div>
+            <div>
+                <h2 class="monitor-title">ERP Integration Monitor</h2>
+                <p class="monitor-subtitle">Suivi en temps réel Salesforce ↔ ERP</p>
+            </div>
+        </div>
+
+        <div class="monitor-grid">
+
+            <!-- COLONNE GAUCHE : Opportunities -->
+            <div class="column">
+                <div class="column-header opp-header">
+                    <span>⚡ Opportunities</span>
+                </div>
+
+                <template if:true={isLoading}>
+                    <div class="loader-wrapper"><div class="loader"></div></div>
+                </template>
+
+                <template for:each={opportunities} for:item="opp">
+                    <div key={opp.Id} class={opp.cardClass} onmousedown={handleOppSelect} data-id={opp.Id}>
+                        <div class="card-top">
+                            <span class="card-name">{opp.Name}</span>
+                        </div>
+                        <div class="status-pill-wrapper">
+                            <span class={opp.stageClass}>{opp.StageName}</span>
+                        </div>
+                        <div class="card-details">
+                            <span class="card-amount">{opp.formattedAmount}</span>
+                            <span class="card-erp" if:true={opp.ERP_Order_Id__c}>🔗 {opp.ERP_Order_Id__c}</span>
+                        </div>
+                        <div class="card-actions" if:true={opp.isSelected}>
+                            <select class="stage-select" onmousedown={stopPropagation} onchange={handleStageChange} data-id={opp.Id}>
+                                <option value="">Changer le statut...</option>
+                                <option value="Prospecting">Prospecting</option>
+                                <option value="Qualification">Qualification</option>
+                                <option value="Proposal/Price Quote">Proposal</option>
+                                <option value="Closed Won">Closed Won</option>
+                                <option value="Closed Lost">Closed Lost</option>
+                            </select>
+                        </div>
+                    </div>
+                </template>
+
+                <template if:true={noOpportunities}>
+                    <div class="empty-state">Aucune opportunité Closed Won</div>
+                </template>
+            </div>
+
+            <!-- COLONNE DROITE : ERP Orders -->
+            <div class="column">
+                <div class="column-header erp-header">
+                    <span>📦 ERP Orders</span>
+                    <template if:true={isFiltered}>
+                        <span class="filter-badge" onclick={clearFilter}>✕ Tout afficher</span>
+                    </template>
+                </div>
+
+                <template for:each={filteredERPOrders} for:item="order">
+                    <div key={order.Id} class="order-card">
+                        <div class="card-top">
+                            <span class="card-name">{order.Product__c}</span>
+                        </div>
+                        <div class="status-pill-wrapper">
+                            <span class={order.statusClass}>{order.Shipping_Status__c}</span>
+                        </div>
+                        <div class="card-details">
+                            <span class="card-erp-id">{order.ERP_Order_Id__c}</span>
+                            <span class="card-amount">{order.formattedTotal}</span>
+                        </div>
+                        <div class="card-qty">Qté : {order.Quantity__c}</div>
+                        <div class="card-actions">
+                            <select class="stage-select" onchange={handleShippingChange} data-id={order.ERP_Order_Id__c}>
+                                <option value="">Changer le statut pour simuler la réponse ERP</option>
+                                <option value="En préparation">🟡 En préparation</option>
+                                <option value="Expédié">🟠 Expédié</option>
+                                <option value="Livré">🟢 Livré</option>
+                            </select>
+                        </div>
+                    </div>
+                </template>
+
+                <template if:true={noERPOrders}>
+                    <div class="empty-state">Aucun ERP Order trouvé</div>
+                </template>
+            </div>
+
+        </div>
+
+        <template if:true={errorMessage}>
+            <div class="error-banner">⚠️ {errorMessage}</div>
+        </template>
+
+        <template if:true={successMessage}>
+            <div class="success-banner">✅ {successMessage}</div>
+        </template>
+    </div>
+</template>
